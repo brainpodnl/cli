@@ -18,6 +18,7 @@ mod openapi;
 mod output;
 mod s3;
 mod tunnel;
+mod update;
 
 use client::{ApiError, Client};
 use cmd::Command;
@@ -82,7 +83,11 @@ async fn main() -> ExitCode {
     }
     agent::configure(opts.session.clone());
 
-    match run(opts).await {
+    // Started before the command so the two run side by side: whatever the
+    // command spends talking to the API is time this costs nobody.
+    let update = update::start(json_output);
+
+    let code = match run(opts).await {
         Ok(value) => match output::write(value, json_output).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) if is_broken_pipe(&error) => ExitCode::SUCCESS,
@@ -96,7 +101,10 @@ async fn main() -> ExitCode {
             write_error(&error, json_output);
             ExitCode::FAILURE
         }
-    }
+    };
+
+    update.notify().await;
+    code
 }
 
 async fn run(opts: Opts) -> Result<output::CommandOutput> {
@@ -248,7 +256,7 @@ fn api_endpoint(
     Ok(config()?.unwrap_or_else(|| DEFAULT_ENDPOINT.to_owned()))
 }
 
-fn environment(name: &str) -> Option<String> {
+pub(crate) fn environment(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
         .filter(|value| !value.trim().is_empty())
